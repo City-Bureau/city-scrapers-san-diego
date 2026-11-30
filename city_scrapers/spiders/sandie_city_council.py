@@ -87,6 +87,9 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         # (body, date, is_special) -> list of agenda, actions, summary and
         # comment links
         self.document_links = {}
+        # Ids of meetings already yielded, since the calendar can list the same
+        # meeting twice on a day, e.g. Special City Council on Jul 13 2026
+        self.meeting_ids = set()
 
     def start_requests(self):
         """
@@ -356,6 +359,10 @@ class SandieCityCouncilSpider(CityScrapersSpider):
                 )
                 meeting["status"] = self._parse_status(meeting)
                 meeting["id"] = self._parse_id(meeting)
+                if meeting["id"] in self.meeting_ids:
+                    self.logger.info(f"Skipping duplicate meeting: {meeting['id']}")
+                    continue
+                self.meeting_ids.add(meeting["id"])
                 yield meeting
 
     def _parse_status(self, meeting):

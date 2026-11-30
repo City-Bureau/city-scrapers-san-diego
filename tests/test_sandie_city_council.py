@@ -665,6 +665,38 @@ def test_meeting_without_start_time_is_skipped(spider, caplog):
     assert "no start time: City Council on 2026-10-05" in caplog.text
 
 
+def test_duplicate_meetings_are_skipped(spider):
+    """The calendar lists each Special City Council meeting on Jul 13 2026
+    twice, so only the first of each is kept"""
+    special_9am = (
+        '<li><a href="/a">Special City Council</a>'
+        '<span class="fine-print">9:00 am</span></li>'
+    )
+    special_2pm = (
+        '<li><a href="/a">Special City Council</a>'
+        '<span class="fine-print">2:00 pm</span></li>'
+    )
+    html = _calendar_html(
+        _day(
+            '<li><a href="/a">Special Closed Session</a>'
+            '<span class="fine-print">9:00 am</span></li>'
+            + special_9am
+            + special_2pm
+            + special_9am
+            + special_2pm,
+            date="2026-07-13T12:00:00Z",
+        )
+    )
+    with freeze_time("2026-11-05"):
+        items = list(spider._parse_calendar(Selector(text=html), spider.base_url))
+    assert [(item["title"], item["start"]) for item in items] == [
+        ("Special Closed Session", datetime(2026, 7, 13, 9, 0)),
+        ("Special City Council", datetime(2026, 7, 13, 9, 0)),
+        ("Special City Council", datetime(2026, 7, 13, 14, 0)),
+    ]
+    assert len({item["id"] for item in items}) == 3
+
+
 def test_meeting_without_title_is_skipped(spider, caplog):
     html = _calendar_html(_day('<li><span class="fine-print">9:00 am</span></li>'))
     assert list(spider._parse_calendar(Selector(text=html), spider.base_url)) == []
