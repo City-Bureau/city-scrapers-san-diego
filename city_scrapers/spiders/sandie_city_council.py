@@ -15,6 +15,14 @@ from dateutil.relativedelta import relativedelta
 from scrapy import Request, Selector
 
 ADJOURNED_RE = re.compile(r"\badjourned\b", re.IGNORECASE)
+# Words that name each document button's document in a row name, e.g. "Results
+# Summary" or "Meeting Results" for Summary. Actions opens the minutes.
+DOCUMENT_WORDS = {
+    "agenda": r"\bagenda\b",
+    "summary": r"\b(summary|results)\b",
+    "actions": r"\bminutes\b",
+}
+ANY_DOCUMENT_WORD = r"\b(agenda|summary|results|minutes|memo|comments?)\b"
 
 
 class SandieCityCouncilSpider(CityScrapersSpider):
@@ -206,15 +214,40 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         name = " ".join(" ".join(row.xpath("./div[1]//p//text()").getall()).split())
         if not name:
             return button
-        # "Monday Agenda and Results Summary" names both documents in the row,
-        # so each button gets its own part: "Monday Agenda", "Results Summary"
-        both = re.match(r"(.+\bagenda) and (.+\bsummary)$", name, re.IGNORECASE)
-        if both and button.lower() == "agenda":
-            return both.group(1)
-        if both and button.lower() == "summary":
-            return both.group(2)
+        # The Actions button opens the minutes ("View Minutes for ..." in its
+        # link title), so it's titled as minutes
+        is_minutes = button.lower() == "actions"
+        # "Tuesday Agenda, Results Summary, and Minutes" names every document in
+        # the row, so each button gets its own part: "Tuesday Agenda", "Results
+        # Summary", "Minutes". Names like "Land Use and Housing Committee" aren't
+        # split, since not every part names a document.
+        parts = re.split(r",\s*(?:and\s+)?|\s+and\s+", name)
+        button_doc = DOCUMENT_WORDS.get(button.lower())
+        # Names of more than 3 parts can list things that aren't documents, like
+        # "Special Agenda, Results Summary, Minutes, and Revision", so a button
+        # that no part names is a "Meeting Attachment"
+        document_parts = [p for p in parts if re.search(ANY_DOCUMENT_WORD, p, re.I)]
+        if len(parts) > 3 and len(document_parts) > 1:
+            for part in parts:
+                if button_doc and re.search(button_doc, part, re.I):
+                    return part
+            return "Meeting Attachment"
+        if (
+            len(parts) > 1
+            and button_doc
+            and all(re.search(ANY_DOCUMENT_WORD, part, re.I) for part in parts)
+        ):
+            for part in parts:
+                if re.search(button_doc, part, re.I):
+                    return part
+        # Committee rows are named "Audit Committee Meeting Minutes" but have an
+        # Agenda button too, titled "Audit Committee Meeting Agenda"
+        if is_minutes and re.search(r"\bminutes\b", name, re.I):
+            return name
+        if button.lower() == "agenda" and re.search(r"\bminutes\b", name, re.I):
+            return re.sub(r"\bminutes\b", "Agenda", name, flags=re.I)
         if not re.search(r"memo|agenda|public comment", name, re.IGNORECASE):
-            return f"{name} {button}"
+            return f"{name} {'Minutes' if is_minutes else button}"
         # "Special Agenda" names the agenda, so its Summary button is just
         # "Summary"
         if button.lower() == "summary" and "summary" not in name.lower():
