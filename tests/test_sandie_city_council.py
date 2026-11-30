@@ -145,27 +145,45 @@ def test_parse_videos_next_request(spider):
 
 @freeze_time("2026-11-05")
 def test_videos_then_documents_request(spider):
-    """After the last videos page comes the committee documents search, over
-    Oct 1 2026 through Jan 1 2027, the same months as the calendar"""
+    """After the last videos page come the documents searches, one per calendar
+    month from Nov 2024 through May 2027: committees first, then City Council"""
     requests = list(spider.parse_videos(_videos_response(12), view_id=11, remaining=[]))
     assert [request.url for request in requests] == [
         f"{spider.documents_url}?dropid=11"
         f"&mtids={spider.documents_mtids.replace(',', '%2C')}"
-        "&dropsv=10%2F01%2F2026+00%3A00%3A00&dropev=01%2F01%2F2027+00%3A00%3A00"
+        "&dropsv=11%2F01%2F2024+00%3A00%3A00&dropev=12%2F01%2F2024+00%3A00%3A00"
     ]
+    remaining = requests[0].cb_kwargs["remaining"]
+    assert len(remaining) == 61
+    assert remaining[29] == (
+        spider.documents_url,
+        spider.documents_mtids,
+        datetime(2027, 5, 1),
+    )
+    assert remaining[30] == (
+        spider.council_documents_url,
+        spider.council_documents_mtids,
+        datetime(2024, 11, 1),
+    )
 
 
 @freeze_time("2026-11-05")
 def test_committee_then_council_documents_request(spider):
     requests = list(
         spider._next_documents_requests(
-            [(spider.council_documents_url, spider.council_documents_mtids)]
+            [
+                (
+                    spider.council_documents_url,
+                    spider.council_documents_mtids,
+                    datetime(2026, 12, 1),
+                )
+            ]
         )
     )
     assert [request.url for request in requests] == [
         f"{spider.council_documents_url}?dropid=11"
         f"&mtids={spider.council_documents_mtids.replace(',', '%2C')}"
-        "&dropsv=10%2F01%2F2026+00%3A00%3A00&dropev=01%2F01%2F2027+00%3A00%3A00"
+        "&dropsv=12%2F01%2F2026+00%3A00%3A00&dropev=01%2F01%2F2027+00%3A00%3A00"
     ]
     assert requests[0].cb_kwargs["remaining"] == []
 
@@ -173,7 +191,7 @@ def test_committee_then_council_documents_request(spider):
 @freeze_time("2026-11-05")
 def test_documents_then_calendar_requests(spider):
     requests = list(spider.parse_documents(documents_response))
-    assert len(requests) == 3
+    assert len(requests) == 31
     assert all(
         request.callback.__name__ == "parse_ajax_calendar" for request in requests
     )
@@ -181,13 +199,17 @@ def test_documents_then_calendar_requests(spider):
 
 @freeze_time("2026-11-05")
 def test_calendar_requests(spider):
-    """1am on Oct 1, Nov 1 and Dec 1 2026 in Los Angeles time"""
+    """1am on the first of each month from Nov 2024 through May 2027 in Los
+    Angeles time"""
     urls = [request.url for request in spider._calendar_requests()]
-    assert urls == [
+    assert len(urls) == 31
+    assert urls[0] == f"{spider.ajax_url}&calendar_timestamp=1730448000"
+    assert urls[23:26] == [
         f"{spider.ajax_url}&calendar_timestamp=1790841600",
         f"{spider.ajax_url}&calendar_timestamp=1793523600",
         f"{spider.ajax_url}&calendar_timestamp=1796115600",
     ]
+    assert urls[-1] == f"{spider.ajax_url}&calendar_timestamp=1809158400"
 
 
 # ============ Calendar AJAX Tests ============
@@ -651,7 +673,7 @@ def test_documents_page_without_documents(spider, caplog):
         url=spider.documents_url, body=b"<html></html>", encoding="utf-8"
     )
     requests = list(spider.parse_documents(response))
-    assert len(requests) == 3
+    assert len(requests) == 31
     assert "No documents found" in caplog.text
 
 
