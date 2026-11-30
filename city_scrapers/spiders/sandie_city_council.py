@@ -14,6 +14,8 @@ from city_scrapers_core.spiders import CityScrapersSpider
 from dateutil.relativedelta import relativedelta
 from scrapy import Request, Selector
 
+ADJOURNED_RE = re.compile(r"\badjourned\b", re.IGNORECASE)
+
 
 class SandieCityCouncilSpider(CityScrapersSpider):
     name = "sandie_city_council"
@@ -69,6 +71,10 @@ class SandieCityCouncilSpider(CityScrapersSpider):
     council_documents_mtids = "101,103,106,105,107,108,109,110,113,129,130"
     months_back = 24
     months_ahead = 6
+    # Meetings from this date get ids that ignore "Adjourned" and "&" vs "and", so
+    # the city renaming a meeting updates it instead of adding a copy. Earlier
+    # meetings keep the ids they were imported with.
+    stable_id_start = datetime(2027, 1, 1)
 
     # sandiego.granicus.com/robots.txt disallows all paths for generic crawlers
     custom_settings = {
@@ -350,7 +356,7 @@ class SandieCityCouncilSpider(CityScrapersSpider):
                     source=source,
                 )
                 meeting["status"] = self._parse_status(meeting)
-                meeting["id"] = self._get_id(meeting)
+                meeting["id"] = self._parse_id(meeting)
                 yield meeting
 
     def _parse_status(self, meeting):
@@ -358,9 +364,15 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         "Adjourned" in a calendar title means the meeting was called off, with an
         adjournment memo in place of an agenda, so it's cancelled.
         """
-        if "adjourned" in meeting["title"].lower():
+        if ADJOURNED_RE.search(meeting["title"]):
             return CANCELLED
         return self._get_status(meeting)
+
+    def _parse_id(self, meeting):
+        if meeting["start"] < self.stable_id_start:
+            return self._get_id(meeting)
+        title = ADJOURNED_RE.sub(" ", self._normalize_title(meeting["title"]))
+        return self._get_id({"title": title, "start": meeting["start"]})
 
     def _parse_date(self, day):
         """Parse the calendar date from the day element, or None if it's missing."""
