@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from urllib.parse import urlencode, urljoin
 
 import pytz
@@ -11,6 +11,7 @@ from city_scrapers_core.constants import (
 )
 from city_scrapers_core.items import Meeting
 from city_scrapers_core.spiders import CityScrapersSpider
+from dateutil.relativedelta import relativedelta
 from scrapy import Request, Selector
 
 
@@ -66,6 +67,8 @@ class SandieCityCouncilSpider(CityScrapersSpider):
     # Meeting type ids for City Council, Closed Session, Housing Authority and
     # the other bodies on the City Council documents search
     council_documents_mtids = "101,103,106,105,107,108,109,110,113,129,130"
+    months_back = 24
+    months_ahead = 6
 
     # sandiego.granicus.com/robots.txt disallows all paths for generic crawlers
     custom_settings = {
@@ -106,17 +109,22 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         if remaining:
             yield self._video_request(remaining)
         else:
+            # One search per month: a search returns at most ~80 meetings
             yield self._documents_request(
                 [
-                    (self.documents_url, self.documents_mtids),
-                    (self.council_documents_url, self.council_documents_mtids),
+                    (url, mtids, month)
+                    for url, mtids in [
+                        (self.documents_url, self.documents_mtids),
+                        (self.council_documents_url, self.council_documents_mtids),
+                    ]
+                    for month in self._months()
                 ]
             )
 
     def _documents_request(self, searches):
-        """Search documents over the same months as the calendar."""
-        url, mtids = searches[0]
-        start, end = self._date_range()
+        """Search documents over one of the calendar's months."""
+        url, mtids, start = searches[0]
+        end = start + relativedelta(months=1)
         params = {
             "dropid": 11,
             "mtids": mtids,
@@ -205,12 +213,16 @@ class SandieCityCouncilSpider(CityScrapersSpider):
             return button
         return name
 
-    def _date_range(self):
-        """Start of the previous month and start of the month after next."""
+    def _months(self):
+        """Start of each month from months_back before to months_ahead after this
+        one."""
         now = datetime.now(pytz.timezone(self.timezone))
-        start = (datetime(now.year, now.month, 1) - timedelta(days=1)).replace(day=1)
-        end = (datetime(now.year, now.month, 1) + timedelta(days=62)).replace(day=1)
-        return start, end
+        this_month = datetime(now.year, now.month, 1)
+        first = this_month - relativedelta(months=self.months_back)
+        return [
+            first + relativedelta(months=offset)
+            for offset in range(self.months_back + self.months_ahead + 1)
+        ]
 
     def parse_videos(self, response, view_id, remaining):
         """
@@ -242,34 +254,15 @@ class SandieCityCouncilSpider(CityScrapersSpider):
 
     def _calendar_requests(self):
         """
-        Generate URLs for the previous, current and next month pages
-        and yield scrapy Requests for them, with timestamps
-        adjusted to 1am on the first of the month in Los Angeles time.
+        Yield a request for each month's calendar, timestamped 1am on the first
+        of the month in Los Angeles time.
         """
-        # Local timezone
         tz = pytz.timezone(self.timezone)
-
-        # Get start of current month at 1 AM
-        now = datetime.now(tz)
-        start_of_current_month = datetime(now.year, now.month, 1, 1, 0)
-
-        # Get start of previous month at 1 AM
-        prev_month = start_of_current_month - timedelta(days=1)
-        start_of_prev_month = datetime(prev_month.year, prev_month.month, 1, 1, 0)
-
-        # Get start of next month at 1 AM
-        next_month = start_of_current_month + timedelta(days=31)
-        start_of_next_month = datetime(next_month.year, next_month.month, 1, 1, 0)
-
-        for month_start in [
-            start_of_prev_month,
-            start_of_current_month,
-            start_of_next_month,
-        ]:
+        for month in self._months():
             # Generate timestamp for URL. The calendar page itself now redirects
             # away any calendar_timestamp param, so request the month through
             # the Drupal Views AJAX endpoint that the page's prev/next links use.
-            month_ts = int(tz.localize(month_start).timestamp())
+            month_ts = int(tz.localize(month.replace(hour=1)).timestamp())
             url = f"{self.ajax_url}&calendar_timestamp={month_ts}"
             # Without this header Drupal wraps the JSON in a <textarea>
             yield Request(
