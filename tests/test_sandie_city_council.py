@@ -287,7 +287,7 @@ def _id(spider, title, start):
     return spider._parse_id({"title": title, "start": start})
 
 
-def test_id_before_stable_id_start_keeps_title(spider):
+def test_id_before_stable_id_start_keeps_adjourned(spider):
     start = datetime(2026, 12, 9, 14)
     assert (
         _id(spider, "Adjourned Land Use & Housing Committee", start)

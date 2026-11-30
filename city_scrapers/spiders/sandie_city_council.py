@@ -71,9 +71,8 @@ class SandieCityCouncilSpider(CityScrapersSpider):
     council_documents_mtids = "101,103,106,105,107,108,109,110,113,129,130"
     months_back = 24
     months_ahead = 6
-    # Meetings from this date get ids that ignore "Adjourned" and "&" vs "and", so
-    # the city renaming a meeting updates it instead of adding a copy. Earlier
-    # meetings keep the ids they were imported with.
+    # From this date ids ignore "Adjourned" and "&"/"and", so a renamed meeting
+    # updates instead of adding a copy; earlier ids stay as already imported
     stable_id_start = datetime(2027, 1, 1)
 
     # sandiego.granicus.com/robots.txt disallows all paths for generic crawlers
