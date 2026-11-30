@@ -283,6 +283,39 @@ def test_ajax_id(parsed_ajax_items):
     )
 
 
+def _id(spider, title, start):
+    return spider._parse_id({"title": title, "start": start})
+
+
+def test_id_before_stable_id_start_keeps_title(spider):
+    start = datetime(2026, 12, 9, 14)
+    assert (
+        _id(spider, "Adjourned Land Use & Housing Committee", start)
+        == "sandie_city_council/202612091400/x/adjourned_land_use_housing_committee"
+    )
+
+
+def test_id_ignores_adjourned_and_ampersand(spider):
+    """A renamed meeting keeps its id, whichever form the city uses"""
+    start = datetime(2027, 1, 13, 13)
+    expected = "sandie_city_council/202701131300/x/land_use_and_housing_committee"
+    for title in [
+        "Land Use & Housing Committee",
+        "Land Use and Housing Committee",
+        "Adjourned Land Use & Housing Committee",
+        "Land Use and Housing Committee Adjourned",
+    ]:
+        assert _id(spider, title, start) == expected
+
+
+def test_id_keeps_special(spider):
+    start = datetime(2027, 1, 13, 10)
+    assert (
+        _id(spider, "Special City Council", start)
+        == "sandie_city_council/202701131000/x/special_city_council"
+    )
+
+
 def test_ajax_classification(parsed_ajax_items):
     assert parsed_ajax_items[0]["classification"] == CITY_COUNCIL
     assert parsed_ajax_items[1]["classification"] == NOT_CLASSIFIED
