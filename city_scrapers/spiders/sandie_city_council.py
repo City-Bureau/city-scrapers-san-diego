@@ -109,7 +109,7 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         if remaining:
             yield self._video_request(remaining)
         else:
-            # One search per month: a search returns at most ~80 meetings
+            # One search per month: a long range returns only its newest meetings
             yield self._documents_request(
                 [
                     (url, mtids, month)
@@ -157,7 +157,7 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         links are grouped by body and date.
         """
         links_found = response.css("#meetings-list a[href][title]")
-        if not links_found:
+        if not links_found and "No meetings found" not in response.text:
             self.logger.warning(f"No documents found, check the page: {response.url}")
         for link in links_found:
             # The title names the body and date, e.g. "View Agenda for ...
@@ -214,8 +214,7 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         return name
 
     def _months(self):
-        """Start of each month from months_back before to months_ahead after this
-        one."""
+        """First of each month, from months_back ago to months_ahead ahead."""
         now = datetime.now(pytz.timezone(self.timezone))
         this_month = datetime(now.year, now.month, 1)
         first = this_month - relativedelta(months=self.months_back)
