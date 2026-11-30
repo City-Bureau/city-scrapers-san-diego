@@ -668,13 +668,25 @@ def test_ajax_response_without_calendar(spider, caplog):
 
 @freeze_time("2026-11-05")
 def test_documents_page_without_documents(spider, caplog):
-    """An empty search still moves on to the calendar requests"""
+    """A page without the documents list still moves on to the calendar requests"""
     response = HtmlResponse(
         url=spider.documents_url, body=b"<html></html>", encoding="utf-8"
     )
     requests = list(spider.parse_documents(response))
     assert len(requests) == 31
     assert "No documents found" in caplog.text
+
+
+@freeze_time("2026-11-05")
+def test_documents_month_without_meetings(spider, caplog):
+    """A month with no meetings, like a future month, is not a page problem"""
+    response = HtmlResponse(
+        url=spider.documents_url,
+        body=b'<div id="meetings-list"><p><em>No meetings found.</em></p></div>',
+        encoding="utf-8",
+    )
+    assert len(list(spider.parse_documents(response))) == 31
+    assert "No documents found" not in caplog.text
 
 
 @freeze_time("2026-11-05")
