@@ -15,6 +15,14 @@ from dateutil.relativedelta import relativedelta
 from scrapy import Request, Selector
 
 ADJOURNED_RE = re.compile(r"\badjourned\b", re.IGNORECASE)
+# Words that name each document button's document in a row name, e.g. "Results
+# Summary" or "Meeting Results" for Summary. Actions opens the minutes.
+DOCUMENT_WORDS = {
+    "agenda": r"\bagenda\b",
+    "summary": r"\b(summary|results)\b",
+    "actions": r"\bminutes\b",
+}
+ANY_DOCUMENT_WORD = r"\b(agenda|summary|results|minutes|memo|comments?)\b"
 
 
 class SandieCityCouncilSpider(CityScrapersSpider):
@@ -71,9 +79,8 @@ class SandieCityCouncilSpider(CityScrapersSpider):
     council_documents_mtids = "101,103,106,105,107,108,109,110,113,129,130"
     months_back = 24
     months_ahead = 6
-    # Meetings from this date get ids that ignore "Adjourned" and "&" vs "and", so
-    # the city renaming a meeting updates it instead of adding a copy. Earlier
-    # meetings keep the ids they were imported with.
+    # From this date ids ignore "Adjourned" and "&"/"and", so a renamed meeting
+    # updates instead of adding a copy; earlier ids stay as already imported
     stable_id_start = datetime(2027, 1, 1)
 
     # sandiego.granicus.com/robots.txt disallows all paths for generic crawlers
@@ -88,6 +95,9 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         # (body, date, is_special) -> list of agenda, actions, summary and
         # comment links
         self.document_links = {}
+        # Ids of meetings already yielded, since the calendar can list the same
+        # meeting twice on a day, e.g. Special City Council on Jul 13 2026
+        self.meeting_ids = set()
 
     def start_requests(self):
         """
@@ -204,15 +214,40 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         name = " ".join(" ".join(row.xpath("./div[1]//p//text()").getall()).split())
         if not name:
             return button
-        # "Monday Agenda and Results Summary" names both documents in the row,
-        # so each button gets its own part: "Monday Agenda", "Results Summary"
-        both = re.match(r"(.+\bagenda) and (.+\bsummary)$", name, re.IGNORECASE)
-        if both and button.lower() == "agenda":
-            return both.group(1)
-        if both and button.lower() == "summary":
-            return both.group(2)
+        # The Actions button opens the minutes ("View Minutes for ..." in its
+        # link title), so it's titled as minutes
+        is_minutes = button.lower() == "actions"
+        # "Tuesday Agenda, Results Summary, and Minutes" names every document in
+        # the row, so each button gets its own part: "Tuesday Agenda", "Results
+        # Summary", "Minutes". Names like "Land Use and Housing Committee" aren't
+        # split, since not every part names a document.
+        parts = re.split(r",\s*(?:and\s+)?|\s+and\s+", name)
+        button_doc = DOCUMENT_WORDS.get(button.lower())
+        # Names of more than 3 parts can list things that aren't documents, like
+        # "Special Agenda, Results Summary, Minutes, and Revision", so a button
+        # that no part names is a "Meeting Attachment"
+        document_parts = [p for p in parts if re.search(ANY_DOCUMENT_WORD, p, re.I)]
+        if len(parts) > 3 and len(document_parts) > 1:
+            for part in parts:
+                if button_doc and re.search(button_doc, part, re.I):
+                    return part
+            return "Meeting Attachment"
+        if (
+            len(parts) > 1
+            and button_doc
+            and all(re.search(ANY_DOCUMENT_WORD, part, re.I) for part in parts)
+        ):
+            for part in parts:
+                if re.search(button_doc, part, re.I):
+                    return part
+        # Committee rows are named "Audit Committee Meeting Minutes" but have an
+        # Agenda button too, titled "Audit Committee Meeting Agenda"
+        if is_minutes and re.search(r"\bminutes\b", name, re.I):
+            return name
+        if button.lower() == "agenda" and re.search(r"\bminutes\b", name, re.I):
+            return re.sub(r"\bminutes\b", "Agenda", name, flags=re.I)
         if not re.search(r"memo|agenda|public comment", name, re.IGNORECASE):
-            return f"{name} {button}"
+            return f"{name} {'Minutes' if is_minutes else button}"
         # "Special Agenda" names the agenda, so its Summary button is just
         # "Summary"
         if button.lower() == "summary" and "summary" not in name.lower():
@@ -328,7 +363,9 @@ class SandieCityCouncilSpider(CityScrapersSpider):
                 if self._is_special_meeting(title)
             }
 
-            # loop through events
+            # Meetings of the day, and the document keys their links came from
+            day_meetings = []
+            used_keys = set()
             for event in events:
                 title = " ".join((event.css("a::text").get() or "").split())
                 if not title:
@@ -357,7 +394,52 @@ class SandieCityCouncilSpider(CityScrapersSpider):
                 )
                 meeting["status"] = self._parse_status(meeting)
                 meeting["id"] = self._parse_id(meeting)
-                yield meeting
+                if meeting["id"] in self.meeting_ids:
+                    self.logger.info(f"Skipping duplicate meeting: {meeting['id']}")
+                    continue
+                self.meeting_ids.add(meeting["id"])
+                used_keys.update(
+                    self._document_keys(
+                        date_obj,
+                        self._parse_body(title),
+                        self._is_special_meeting(title),
+                        special_bodies,
+                    )
+                )
+                day_meetings.append(meeting)
+            self._attach_leftover_documents(date_obj, day_meetings, used_keys)
+            yield from day_meetings
+
+    def _attach_leftover_documents(self, date_obj, meetings, used_keys):
+        """
+        Attach City Council search documents that no meeting on the calendar
+        took, e.g. "Public Comments for Monday Meeting" and "Special Housing
+        Authority and Memo" on Jul 13 2026, when only Special City Council met.
+        Special documents go to the special City Council meeting and the others
+        to the regular one. Without that meeting, they go to the regular
+        meeting, or to the special one if it's the only one that day. Closed
+        Session documents aren't attached to City Council meetings.
+        """
+        council = [
+            m for m in meetings if self._parse_body(m["title"]) == "city council"
+        ]
+        regular = [m for m in council if not self._is_special_meeting(m["title"])]
+        special = [m for m in council if self._is_special_meeting(m["title"])]
+        council_bodies = [
+            "city council",
+            "housing authority",
+            "public facilities financing authority",
+        ]
+        for key, links in self.document_links.items():
+            body, key_date, is_special = key
+            if key_date != date_obj or key in used_keys or body not in council_bodies:
+                continue
+            targets = (special if is_special else regular) or regular or special
+            for meeting in targets:
+                # Keep the video link last
+                videos = [link for link in meeting["links"] if link["title"] == "Video"]
+                others = [link for link in meeting["links"] if link["title"] != "Video"]
+                meeting["links"] = others + links + videos
 
     def _parse_status(self, meeting):
         """
@@ -424,6 +506,18 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         """Find the Granicus view_id of the body a meeting title belongs to."""
         return self.video_view_ids.get(self._parse_body(title))
 
+    def _document_keys(self, date_obj, body, is_special, special_bodies=()):
+        """
+        Keys of the document links a meeting gets. A special meeting can be
+        listed on the calendar under the body's regular name, e.g. "City
+        Council" on Nov 9 2026, so special documents and video go to the
+        regular meeting when no special one is listed that day.
+        """
+        keys = [(body, date_obj, is_special)]
+        if not is_special and body not in special_bodies:
+            keys.append((body, date_obj, True))
+        return keys
+
     def _parse_links(self, date_obj, title, special_bodies=()):
         """
         Parse document and video links. The calendar's own links aren't used:
@@ -434,14 +528,10 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         body = self._parse_body(title)
         view_id = self._parse_view_id(title)
         is_special = self._is_special_meeting(title)
-        links = list(self.document_links.get((body, date_obj, is_special), []))
-        # A special meeting can be listed on the calendar under the body's
-        # regular name, e.g. "City Council" on Nov 9 2026, so special documents
-        # and video go to the regular meeting when no special one is listed
-        # that day
+        links = []
+        for key in self._document_keys(date_obj, body, is_special, special_bodies):
+            links += self.document_links.get(key, [])
         use_special = not is_special and body not in special_bodies
-        if use_special:
-            links += self.document_links.get((body, date_obj, True), [])
         # City Council can meet twice on the same day under one clip, so all
         # meetings of a body on a date share it
         video_keys = [(view_id, date_obj, is_special)]

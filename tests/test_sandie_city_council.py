@@ -287,7 +287,7 @@ def _id(spider, title, start):
     return spider._parse_id({"title": title, "start": start})
 
 
-def test_id_before_stable_id_start_keeps_title(spider):
+def test_id_before_stable_id_start_keeps_adjourned(spider):
     start = datetime(2026, 12, 9, 14)
     assert (
         _id(spider, "Adjourned Land Use & Housing Committee", start)
@@ -403,11 +403,11 @@ def test_document_links_agenda_and_actions(parsed_video_items):
     assert item["links"] == [
         {
             "href": "https://sandiego.hylandcloud.com/211agendaonlinecomm/Meetings/ViewMeeting?id=7204&doctype=1&site=comm",  # noqa: E501
-            "title": "Revised Special Land Use and Housing Committee Meeting Minutes Agenda",  # noqa: E501
+            "title": "Revised Special Land Use and Housing Committee Meeting Agenda",
         },
         {
             "href": "https://sandiego.hylandcloud.com/211agendaonlinecomm/Meetings/ViewMeeting?id=7204&doctype=2&site=comm",  # noqa: E501
-            "title": "Revised Special Land Use and Housing Committee Meeting Minutes Actions",  # noqa: E501
+            "title": "Revised Special Land Use and Housing Committee Meeting Minutes",
         },
         {
             "href": "https://sandiego.hylandcloud.com/211agendaonlinecomm/Meetings/ViewMeeting?id=7216&doctype=1&site=comm",  # noqa: E501
@@ -478,6 +478,78 @@ def test_no_document_links_for_council_without_council_search(parsed_video_items
         ("Monday Agenda and Results Summary", "Agenda", "Monday Agenda"),
         ("Monday Agenda and Results Summary", "Summary", "Results Summary"),
         ("Special Agenda and Results Summary", "Agenda", "Special Agenda"),
+        # Names of three documents too, with Actions as the minutes (Jul 14 2026)
+        (
+            "Tuesday Agenda, Results Summary, and Minutes",
+            "Agenda",
+            "Tuesday Agenda",
+        ),
+        (
+            "Tuesday Agenda, Results Summary, and Minutes",
+            "Summary",
+            "Results Summary",
+        ),
+        ("Tuesday Agenda, Results Summary, and Minutes", "Actions", "Minutes"),
+        ("Monday Agenda, Meeting Results, and Minutes", "Summary", "Meeting Results"),
+        ("Adjourned Agenda and Minutes", "Agenda", "Adjourned Agenda"),
+        ("Adjourned Agenda and Minutes", "Actions", "Minutes"),
+        ("Special Agenda and Minutes", "Summary", "Summary"),
+        # Names of more than 3 parts: buttons no part names are a "Meeting
+        # Attachment"
+        (
+            "Special Agenda, Results Summary, Minutes, and Revision",
+            "Agenda",
+            "Special Agenda",
+        ),
+        (
+            "Special Agenda, Results Summary, Minutes, and Revision",
+            "Summary",
+            "Results Summary",
+        ),
+        (
+            "Special Agenda, Results Summary, Minutes, and Revision",
+            "Actions",
+            "Minutes",
+        ),
+        (
+            "Special Agenda, Results Summary, Minutes, and Revision",
+            "Public Comment",
+            "Meeting Attachment",
+        ),
+        # Committee minutes rows name the Actions document, and the Agenda
+        # button gets "Agenda" in place of "Minutes" (Oct 7 2026)
+        (
+            "Audit Committee Meeting Minutes",
+            "Agenda",
+            "Audit Committee Meeting Agenda",
+        ),
+        (
+            "Revised Special Land Use and Housing Committee Meeting Minutes",
+            "Agenda",
+            "Revised Special Land Use and Housing Committee Meeting Agenda",
+        ),
+        (
+            "Audit Committee Meeting Minutes",
+            "Actions",
+            "Audit Committee Meeting Minutes",
+        ),
+        ("Rules Committee Meeting", "Actions", "Rules Committee Meeting Minutes"),
+        # Body names with "and" aren't split
+        (
+            "Land Use and Housing Committee Meeting Minutes",
+            "Actions",
+            "Land Use and Housing Committee Meeting Minutes",
+        ),
+        (
+            "Special Housing Authority and Closed Session",
+            "Agenda",
+            "Special Housing Authority and Closed Session Agenda",
+        ),
+        (
+            "Special Meeting and Adjournment Memo",
+            "Agenda",
+            "Special Meeting and Adjournment Memo",
+        ),
         # Names of the agenda alone give the Summary button its own name
         ("Special Agenda", "Agenda", "Special Agenda"),
         ("Special Agenda", "Summary", "Summary"),
@@ -663,6 +735,38 @@ def test_meeting_without_start_time_is_skipped(spider, caplog):
         items = list(spider._parse_calendar(Selector(text=html), spider.base_url))
     assert [item["title"] for item in items] == ["Rules Committee"]
     assert "no start time: City Council on 2026-10-05" in caplog.text
+
+
+def test_duplicate_meetings_are_skipped(spider):
+    """The calendar lists each Special City Council meeting on Jul 13 2026
+    twice, so only the first of each is kept"""
+    special_9am = (
+        '<li><a href="/a">Special City Council</a>'
+        '<span class="fine-print">9:00 am</span></li>'
+    )
+    special_2pm = (
+        '<li><a href="/a">Special City Council</a>'
+        '<span class="fine-print">2:00 pm</span></li>'
+    )
+    html = _calendar_html(
+        _day(
+            '<li><a href="/a">Special Closed Session</a>'
+            '<span class="fine-print">9:00 am</span></li>'
+            + special_9am
+            + special_2pm
+            + special_9am
+            + special_2pm,
+            date="2026-07-13T12:00:00Z",
+        )
+    )
+    with freeze_time("2026-11-05"):
+        items = list(spider._parse_calendar(Selector(text=html), spider.base_url))
+    assert [(item["title"], item["start"]) for item in items] == [
+        ("Special Closed Session", datetime(2026, 7, 13, 9, 0)),
+        ("Special City Council", datetime(2026, 7, 13, 9, 0)),
+        ("Special City Council", datetime(2026, 7, 13, 14, 0)),
+    ]
+    assert len({item["id"] for item in items}) == 3
 
 
 def test_meeting_without_title_is_skipped(spider, caplog):
