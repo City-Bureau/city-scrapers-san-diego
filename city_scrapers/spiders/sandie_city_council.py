@@ -363,7 +363,9 @@ class SandieCityCouncilSpider(CityScrapersSpider):
                 if self._is_special_meeting(title)
             }
 
-            # loop through events
+            # Meetings of the day, and the document keys their links came from
+            day_meetings = []
+            used_keys = set()
             for event in events:
                 title = " ".join((event.css("a::text").get() or "").split())
                 if not title:
@@ -396,7 +398,48 @@ class SandieCityCouncilSpider(CityScrapersSpider):
                     self.logger.info(f"Skipping duplicate meeting: {meeting['id']}")
                     continue
                 self.meeting_ids.add(meeting["id"])
-                yield meeting
+                used_keys.update(
+                    self._document_keys(
+                        date_obj,
+                        self._parse_body(title),
+                        self._is_special_meeting(title),
+                        special_bodies,
+                    )
+                )
+                day_meetings.append(meeting)
+            self._attach_leftover_documents(date_obj, day_meetings, used_keys)
+            yield from day_meetings
+
+    def _attach_leftover_documents(self, date_obj, meetings, used_keys):
+        """
+        Attach City Council search documents that no meeting on the calendar
+        took, e.g. "Public Comments for Monday Meeting" and "Special Housing
+        Authority and Memo" on Jul 13 2026, when only Special City Council met.
+        Special documents go to the special City Council meeting and the others
+        to the regular one. Without that meeting, they go to the regular
+        meeting, or to the special one if it's the only one that day. Closed
+        Session documents aren't attached to City Council meetings.
+        """
+        council = [
+            m for m in meetings if self._parse_body(m["title"]) == "city council"
+        ]
+        regular = [m for m in council if not self._is_special_meeting(m["title"])]
+        special = [m for m in council if self._is_special_meeting(m["title"])]
+        council_bodies = [
+            "city council",
+            "housing authority",
+            "public facilities financing authority",
+        ]
+        for key, links in self.document_links.items():
+            body, key_date, is_special = key
+            if key_date != date_obj or key in used_keys or body not in council_bodies:
+                continue
+            targets = (special if is_special else regular) or regular or special
+            for meeting in targets:
+                # Keep the video link last
+                videos = [link for link in meeting["links"] if link["title"] == "Video"]
+                others = [link for link in meeting["links"] if link["title"] != "Video"]
+                meeting["links"] = others + links + videos
 
     def _parse_status(self, meeting):
         """
@@ -463,6 +506,18 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         """Find the Granicus view_id of the body a meeting title belongs to."""
         return self.video_view_ids.get(self._parse_body(title))
 
+    def _document_keys(self, date_obj, body, is_special, special_bodies=()):
+        """
+        Keys of the document links a meeting gets. A special meeting can be
+        listed on the calendar under the body's regular name, e.g. "City
+        Council" on Nov 9 2026, so special documents and video go to the
+        regular meeting when no special one is listed that day.
+        """
+        keys = [(body, date_obj, is_special)]
+        if not is_special and body not in special_bodies:
+            keys.append((body, date_obj, True))
+        return keys
+
     def _parse_links(self, date_obj, title, special_bodies=()):
         """
         Parse document and video links. The calendar's own links aren't used:
@@ -473,14 +528,10 @@ class SandieCityCouncilSpider(CityScrapersSpider):
         body = self._parse_body(title)
         view_id = self._parse_view_id(title)
         is_special = self._is_special_meeting(title)
-        links = list(self.document_links.get((body, date_obj, is_special), []))
-        # A special meeting can be listed on the calendar under the body's
-        # regular name, e.g. "City Council" on Nov 9 2026, so special documents
-        # and video go to the regular meeting when no special one is listed
-        # that day
+        links = []
+        for key in self._document_keys(date_obj, body, is_special, special_bodies):
+            links += self.document_links.get(key, [])
         use_special = not is_special and body not in special_bodies
-        if use_special:
-            links += self.document_links.get((body, date_obj, True), [])
         # City Council can meet twice on the same day under one clip, so all
         # meetings of a body on a date share it
         video_keys = [(view_id, date_obj, is_special)]
