@@ -35,16 +35,8 @@ class SandieEscondidoCityMixin(
     CityScrapersSpider, metaclass=SandieEscondidoCityMixinMeta
 ):
     """
-    Scrapes the Escondido meetings portal (a Drupal 7 site),
-    which lists the meetings of every body in one table. Each spider requests
-    the table filtered to its own body ("microsite") with the
-    `field_microsite_tid` query parameter, e.g. 2 for the City Council.
-
-    The portal only lists most bodies' meetings about a month ahead, so spiders
-    with a `calendar_pattern` also scrape upcoming meetings whose titles match it
-    from the "City Meetings" calendar of the city's CivicPlus site. Meetings
-    already listed on the portal at the same time are skipped, since the portal
-    has their agendas and other documents.
+    Scrapes the Escondido meetings portal, filtered to one body by its
+    `microsite_id`, and optionally the city's CivicPlus calendar.
     """
 
     name = None
@@ -57,55 +49,43 @@ class SandieEscondidoCityMixin(
     list_url = base_url + "/?field_microsite_tid={}"
 
     calendar_url = "https://ca-escondido.civicplus.com/calendar.aspx"
-    # The calendar responds with "404 Not Found" to the City Scrapers user agent
+    # The calendar returns 404 to the default user agent
     calendar_user_agent = (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
     )
-    # The "City Meetings" calendar list meetings of boards and commissions.
+    # "City Meetings" calendar
     calendar_id = 30
-    # Titles of the body's meetings in the calendar, e.g. r"planning\s+commission",
-    # or None to not scrape the calendar
     calendar_pattern = None
-    # Titles of other bodies' meetings that also match the pattern, e.g.
-    # "Public Art Commission Subcommittee Meeting" for the Public Art Commission
     calendar_exclude_pattern = None
-    # Whether the calendar's meetings are matched to the portal's by title as
-    # well as start. Spiders of several bodies (e.g. the subcommittees) set this,
-    # since two of their bodies can meet at the same time.
+    # Match calendar meetings to portal meetings by title as well as start
     calendar_match_title = False
-    # Words left out when comparing titles, e.g. "Utilities Subcommittee" and
-    # "Utilities Subcommittee Meeting" are the same meeting
     title_stop_words = {"meeting", "the", "of", "and", "special", "regular"}
     city_hall_address = "201 N. Broadway"
 
+    # Take the end time and source from the calendar event at the same start
+    calendar_source = False
+
     lookback_days = 365 * 3
-    # By default the listing only shows meetings up to a month ahead, so the
-    # end of its date range ("date_filter_1") is set to this far ahead. The
-    # pager links keep the date range.
+    # The listing only shows a month ahead unless its date range is set
     lookahead_days = 365
 
-    # Agenda packets list the room at City Hall where each body meets
     location = {
         "name": "Escondido City Hall, Council Chambers",
         "address": "201 N. Broadway, Escondido, CA 92025",
     }
 
-    # A note about the closed session, e.g. "(Closed Session 4:00 PM)",
-    # "(Closed Session 4:00 PM - Cancelled)" or "(Cancelled - Closed Session
-    # 4:00 PM)". The whole note is used for the closed session's time and status.
-    # "(No Closed Session)" isn't a closed session, so it's left in the title.
+    # e.g. "(Closed Session 4:00 PM)", but not "(No Closed Session)"
     closed_session_re = re.compile(
         r"\((?![^()]*\bno\s+closed\s+session\b)([^()]*\bclosed\s+session\b[^()]*)\)",
         re.IGNORECASE,
     )
-    # Rows that are only a closed session, e.g. "Closed Session Council Meeting",
-    # but not "Special Meeting (No Closed Session)"
+    # e.g. "Closed Session Council Meeting"
     closed_session_title_re = re.compile(
         r"(?<!\bno\s)\bclosed\s+session\b", re.IGNORECASE
     )
     time_re = re.compile(r"\d{1,2}:\d{2}\s*[ap]\.?m\.?", re.IGNORECASE)
-    # A time at the end of a title, e.g. " - 4pm" or " - 4:00 P.M."
+    # e.g. " - 4pm"
     title_time_re = re.compile(
         r"\s*[-–]?\s*\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\b\.?$", re.IGNORECASE
     )
@@ -119,14 +99,21 @@ class SandieEscondidoCityMixin(
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # IDs of meetings already yielded, as the listing sometimes repeats a
-        # meeting (e.g. two "Planning Commission Meeting" entries at the same time)
         self.seen_ids = set()
-        # Start times of the meetings listed on the portal, mapped to the words
-        # of their titles. Calendar meetings at those times are skipped.
         self.seen_starts = {}
+        self.calendar_events = {}
 
     def start_requests(self):
+        if self.calendar_source:
+            yield self._calendar_request(
+                callback=self._parse_calendar_events,
+                errback=self._handle_calendar_error,
+                include_past=True,
+            )
+        else:
+            yield self._list_request()
+
+    def _list_request(self):
         now = datetime.now(pytz.timezone(self.timezone)).replace(tzinfo=None)
         end = now + timedelta(days=self.lookahead_days)
         params = {
@@ -135,7 +122,7 @@ class SandieEscondidoCityMixin(
             "date_filter_1[value][year]": end.year,
         }
         url = self.list_url.format(self.microsite_id) + "&" + urlencode(params)
-        yield scrapy.Request(url)
+        return scrapy.Request(url)
 
     def parse(self, response):
         now = datetime.now(pytz.timezone(self.timezone)).replace(tzinfo=None)
@@ -162,8 +149,7 @@ class SandieEscondidoCityMixin(
             if not meetings:
                 continue
 
-            # The video column links to the meeting's details page, which has
-            # the link to the video itself
+            # The video column links to a details page with the video link
             video_page = row.css("td.views-field-field-video-link a::attr(href)").get()
             if video_page:
                 yield scrapy.Request(
@@ -179,28 +165,79 @@ class SandieEscondidoCityMixin(
         next_page = response.css(".pager a::attr(href)").get()
         if next_page and not reached_cutoff:
             yield response.follow(next_page, callback=self.parse)
-        elif self.calendar_pattern:
-            # The calendar is requested once all of the portal's pages are parsed,
-            # so that the meetings listed on both can be skipped
+        elif self.calendar_pattern and not self.calendar_source:
+            # Requested last so meetings already on the portal can be skipped
             yield self._calendar_request()
 
-    def _calendar_request(self):
-        """Request the calendar's meetings from today up to the lookahead"""
+    def _calendar_request(self, callback=None, errback=None, include_past=False):
+        """
+        Request the calendar's meetings up to the lookahead, from today or, with
+        `include_past`, from the start of the lookback. The calendar lists past
+        meetings back to April 2024.
+        """
         now = datetime.now(pytz.timezone(self.timezone)).replace(tzinfo=None)
+        start = now - timedelta(days=self.lookback_days) if include_past else now
         end = now + timedelta(days=self.lookahead_days)
         params = {
             "Keywords": "",
-            "startDate": now.strftime("%m/%d/%Y"),
+            "startDate": start.strftime("%m/%d/%Y"),
             "enddate": end.strftime("%m/%d/%Y"),
             "CID": self.calendar_id,
-            "showPastEvents": "false",
+            "showPastEvents": "true" if include_past else "false",
         }
         return scrapy.Request(
             f"{self.calendar_url}?{urlencode(params)}",
-            callback=self._parse_calendar,
+            callback=callback or self._parse_calendar,
+            errback=errback,
             headers={"User-Agent": self.calendar_user_agent},
             dont_filter=True,
         )
+
+    def _parse_calendar_events(self, response):
+        """
+        Store the details page and end time of the body's calendar events, then
+        request the portal, whose meetings at the same starts use them
+        """
+        for event in response.css(f"#CID{self.calendar_id} ol > li"):
+            raw_title = self._clean_text(
+                event.css("[itemscope] > [itemprop=name]::text").get()
+            )
+            if not re.search(self.calendar_pattern, raw_title, re.IGNORECASE):
+                continue
+            start = self._parse_calendar_start(event)
+            if start is None or start in self.calendar_events:
+                continue
+            self.calendar_events[start] = {
+                "source": self._parse_calendar_source(event, response),
+                "end": self._parse_calendar_end(event, start),
+            }
+        yield self._list_request()
+
+    def _handle_calendar_error(self, failure):
+        """Scrape the portal without the calendar's end times if it can't be fetched"""
+        self.logger.warning(
+            f"Failed to fetch calendar {failure.request.url}: {failure.value!r}"
+        )
+        yield self._list_request()
+
+    def _parse_calendar_end(self, event, start):
+        """
+        Parse the end time from the event's date, e.g. "December 2, 2026, 5:00 PM
+        - 8:00 PM", or None if it isn't listed, e.g. "April 10, 2024, 4:00 PM"
+        """
+        date_text = self._clean_text(
+            " ".join(event.css(".subHeader .date ::text").getall())
+        )
+        match = re.search(r"[-–]\s*(\d{1,2}:\d{2}\s*[ap]\.?m\.?)$", date_text, re.I)
+        if not match:
+            return None
+        try:
+            time = dateutil_parse(match.group(1).lower().replace(".", ""))
+        except (ParserError, ValueError, OverflowError):
+            self.logger.warning(f"Failed to parse calendar end from {date_text!r}")
+            return None
+        end = start.replace(hour=time.hour, minute=time.minute)
+        return end if end > start else None
 
     def _parse_calendar(self, response):
         """Parse the body's upcoming meetings that aren't listed on the portal"""
@@ -333,57 +370,74 @@ class SandieEscondidoCityMixin(
         """
         Create the meetings listed in a row. A row with a closed session note,
         e.g. "Council Meeting (Closed Session 4:00 PM)", lists two meetings: the
-        regular meeting at the row's time and a closed session before it. Either
-        one can be cancelled on its own:
-        - "Cancelled - Council Meeting (Closed Session 4:00 PM)": the regular
-          meeting is cancelled
-        - "Council Meeting (Closed Session 4:00 PM - Cancelled)": the closed
-          session is cancelled
+        regular meeting at the row's time and a closed session before it.
+        - "Cancelled - Council Meeting (Closed Session 4:00 PM)": both are
+          cancelled
+        - "Council Meeting (Closed Session 4:00 PM - Cancelled)": only the
+          closed session is cancelled
         """
         title = self._parse_title(raw_title)
+        closed_session_only = bool(self.closed_session_title_re.search(title))
         closed_session = self.closed_session_re.search(raw_title)
-        # The regular meeting's part of the title, e.g. "Cancelled - Council Meeting"
         regular_text = self.closed_session_re.sub("", raw_title)
+        # Closed session only rows can share a start with a calendar event
+        # for the regular meeting
+        calendar_event = (
+            {} if closed_session_only else self.calendar_events.get(start, {})
+        )
         meetings = [
             self._create_meeting(
                 row,
                 response,
                 title=title,
                 start=start,
+                end=calendar_event.get("end"),
                 status_text=regular_text,
-                # e.g. "Closed Session Council Meeting"
-                closed_to_public=bool(self.closed_session_title_re.search(title)),
+                closed_to_public=closed_session_only,
+                source=calendar_event.get("source"),
             )
         ]
         if closed_session:
             note = closed_session.group(1)
+            closed_start = self._parse_closed_session_start(start, note)
             meetings.append(
                 self._create_meeting(
                     row,
                     response,
                     title=f"{title} (Closed Session)",
-                    start=self._parse_closed_session_start(start, note),
-                    status_text=note,
+                    start=closed_start,
+                    # The closed session ends when the regular meeting starts
+                    end=start if closed_start < start else None,
+                    status_text=f"{regular_text} {note}",
                     closed_to_public=True,
+                    source=calendar_event.get("source"),
                 )
             )
         return meetings
 
     def _create_meeting(
-        self, row, response, title, start, status_text, closed_to_public
+        self,
+        row,
+        response,
+        title,
+        start,
+        end,
+        status_text,
+        closed_to_public,
+        source=None,
     ):
         meeting = Meeting(
             title=title,
             description="",
             classification=self.classification,
             start=start,
-            end=None,
+            end=end,
             all_day=False,
             closed_to_public=closed_to_public,
             time_notes="",
             location=self.location,
             links=self._parse_links(row, response),
-            source=self._parse_source(row, response),
+            source=source or self._parse_source(row, response),
         )
         meeting["status"] = self._get_status(meeting, text=status_text)
         meeting["id"] = self._get_id(meeting)
@@ -434,9 +488,7 @@ class SandieEscondidoCityMixin(
         """Remove cancellation, closed session and time notes from the title"""
         title = self._clean_text(self.closed_session_re.sub("", raw_title))
         title = self._clean_title(title)
-        # The start time is in the date column, e.g. "Council Special Meeting - 4pm"
         title = self.title_time_re.sub("", title)
-        # e.g. "Council Special Meeting", like the other "Special Council Meeting"s
         return self.council_special_re.sub("Special Council Meeting", title)
 
     def _parse_links(self, row, response):

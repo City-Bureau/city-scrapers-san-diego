@@ -99,7 +99,8 @@ def test_start_requests(spider):
         "&date_filter_1%5Bvalue%5D%5Bday%5D=17"
         "&date_filter_1%5Bvalue%5D%5Byear%5D=2027"
     )
-    urls = [request.url for request in spider.start_requests()]
+    # The City Council's portal is requested after its calendar
+    urls = [request.url for request in spider._parse_calendar_events(test_response)]
     assert urls == [f"{BASE_URL}/?field_microsite_tid=2&{date_range}"]
     subcommittee_spider = SandieEscondidoCitySubcommitteeSpider()
     urls = [request.url for request in subcommittee_spider.start_requests()]
@@ -165,7 +166,10 @@ def test_closed_session_start(parsed_items, video_items):
 
 
 def test_end(parsed_items):
+    # Without the calendar, a meeting's end isn't known, but its closed session
+    # ends when it starts
     assert parsed_items[0]["end"] is None
+    assert parsed_items[1]["end"] == datetime(2026, 12, 16, 17, 0)
 
 
 def test_closed_to_public(parsed_items):
@@ -190,10 +194,9 @@ def test_id(parsed_items):
 
 
 def test_status(parsed_items):
-    # "Cancelled - Council Meeting (Closed Session 4:00 PM)": only the regular
-    # meeting is cancelled
+    # "Cancelled - Council Meeting (Closed Session 4:00 PM)": both are cancelled
     assert parsed_items[0]["status"] == CANCELLED
-    assert parsed_items[1]["status"] == TENTATIVE
+    assert parsed_items[1]["status"] == CANCELLED
     assert parsed_items[2]["status"] == TENTATIVE
     assert parsed_items[12]["status"] == PASSED
 
@@ -236,11 +239,11 @@ def test_closed_session_cancelled(title):
     assert closed["closed_to_public"] is True
 
 
-def test_regular_meeting_cancelled():
-    """Only the regular meeting is cancelled, the closed session took place"""
+def test_meeting_and_closed_session_cancelled():
+    """A cancelled meeting's closed session is cancelled too"""
     regular, closed = _parse_row("Cancelled - Council Meeting (Closed Session 4:00 PM)")
     assert regular["status"] == CANCELLED
-    assert closed["status"] == PASSED
+    assert closed["status"] == CANCELLED
 
 
 def test_closed_session_only():
