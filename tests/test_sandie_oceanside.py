@@ -554,6 +554,49 @@ def test_council_links(council_items):
     assert council_items[0]["links"] == COUNCIL_LINKS
 
 
+def test_split_closed_session(spider, council_items):
+    with freeze_time("2026-10-22"):
+        closed, public = spider._split_closed_session(council_items[0])
+    assert closed["title"] == (
+        "Joint City Council/CDC/Harbor/OPFA Regular Meeting (Closed Session)"
+    )
+    assert closed["start"] == datetime(2026, 10, 7, 15, 30)
+    assert closed["end"] == datetime(2026, 10, 7, 17, 0)
+    assert closed["closed_to_public"] is True
+    assert public["title"] == "Joint City Council/CDC/Harbor/OPFA Regular Meeting"
+    assert public["start"] == datetime(2026, 10, 7, 17, 0)
+    assert public["end"] == datetime(2026, 10, 7, 22, 0)
+    assert not public.get("closed_to_public")
+    assert closed["id"] == (
+        "sandie_oceanside/202610071530/x/"
+        "joint_city_council_cdc_harbor_opfa_regular_meeting_closed_session_"
+    )
+    assert public["id"] == council_items[0]["id"]
+    assert closed["status"] == public["status"] == PASSED
+    assert closed["links"] == public["links"] == COUNCIL_LINKS
+    assert council_items[0]["start"] == datetime(2026, 10, 7, 15, 30)
+
+
+@pytest.mark.parametrize(
+    "title,start",
+    [
+        # Workshops and special meetings aren't split
+        ("City Council Workshop", datetime(2026, 4, 15, 17, 30)),
+        ("City Council Special Meeting", datetime(2026, 10, 7, 16, 0)),
+        # A joint regular meeting at another time isn't split
+        (
+            "Joint City Council/CDC/Harbor/OPFA Regular Meeting",
+            datetime(2026, 6, 24, 17, 0),
+        ),
+    ],
+)
+def test_split_closed_session_other_meetings(spider, council_items, title, start):
+    meeting = council_items[0].copy()
+    meeting["title"] = title
+    meeting["start"] = start
+    assert spider._split_closed_session(meeting) == [meeting]
+
+
 def test_legistar_events(legistar_events):
     assert len(legistar_events) == 23
     assert legistar_events[1]["Name"] == "City Council"
@@ -649,9 +692,10 @@ def test_calendar_month_recovers_after_retry(monkeypatch, caplog):
 
     assert calendar_pages == []
     assert sleeps == [5]
-    assert sorted(m["source"] for m in meetings) == sorted(detail_pages)
+    assert {m["source"] for m in meetings} == set(detail_pages)
     assert {m["title"] for m in meetings} == {
         "Police and Fire Commission Meeting",
+        "Joint City Council/CDC/Harbor/OPFA Regular Meeting (Closed Session)",
         "Joint City Council/CDC/Harbor/OPFA Regular Meeting",
     }
     stats = retry_spider.crawler.stats
