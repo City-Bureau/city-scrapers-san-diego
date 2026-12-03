@@ -31,6 +31,7 @@ import re
 import time
 from collections import defaultdict
 from datetime import datetime
+from datetime import time as dt_time
 from urllib.parse import urljoin, urlparse
 from zoneinfo import ZoneInfo
 
@@ -121,6 +122,10 @@ class SandieOceansideSpider(LegistarSpider):
     EXCLUDED_PATTERNS = [
         r"budget committee",
     ]
+
+    joint_regular_re = re.compile(r"joint city council.*regular", re.IGNORECASE)
+    closed_session_start = dt_time(15, 30)
+    open_session_start = dt_time(17, 0)
 
     default_location = {
         "name": "TBD",
@@ -394,7 +399,7 @@ class SandieOceansideSpider(LegistarSpider):
                 referer = self.calendar_url.format(month=start.month, year=start.year)
                 meeting = self._fetch_meeting(detail, referer=referer)
                 if meeting:
-                    yield meeting
+                    yield from self._split_closed_session(meeting)
                     break
             else:
                 failed_meetings.append([detail["source"] for detail in candidates])
@@ -618,6 +623,28 @@ class SandieOceansideSpider(LegistarSpider):
         meeting["status"] = self._get_status(meeting)
         meeting["id"] = self._get_id(meeting)
         return meeting
+
+    def _split_closed_session(self, meeting):
+        """Split a 3:30 PM joint regular meeting into its closed session and the
+        5:00 PM public meeting. Only the agendas show the 5:00 PM start."""
+        start = meeting["start"]
+        if not (
+            self.joint_regular_re.search(meeting["title"])
+            and start.time() == self.closed_session_start
+        ):
+            return [meeting]
+        open_start = datetime.combine(start.date(), self.open_session_start)
+        closed = meeting.copy()
+        closed["title"] = f"{meeting['title']} (Closed Session)"
+        closed["end"] = open_start
+        closed["closed_to_public"] = True
+        closed["status"] = self._get_status(closed)
+        closed["id"] = self._get_id(closed)
+        # Keeps the 3:30 PM id, so already imported meetings move in place
+        public = meeting.copy()
+        public["start"] = open_start
+        public["status"] = self._get_status(public)
+        return [closed, public]
 
     def _is_relevant(self, title):
         return self._meeting_body(title) is not None
