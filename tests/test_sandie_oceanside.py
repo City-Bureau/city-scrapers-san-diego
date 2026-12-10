@@ -648,18 +648,70 @@ def test_every_calendar_month_failing_is_logged(monkeypatch, caplog):
     failed_spider._calendar_urls = lambda: months
     failed_spider._fetch_html = lambda url, referer: None
 
-    assert list(failed_spider.parse_calendar_pages(None)) == []
-    # Each month is retried after 5, 15 and 30 seconds before giving up
-    assert sleeps == [5, 15, 30] * 2
+    with freeze_time("2026-10-22"):
+        assert list(failed_spider.parse_calendar_pages(None)) == []
+    # Each month is retried after 5, 15 and 30 seconds, then the failed
+    # months get a second pass 60 seconds later
+    assert sleeps == [5, 15, 30] * 2 + [60] + [5, 15, 30] * 2
     stats = failed_spider.crawler.stats
     assert stats.get_value("oceanside/calendar_months_failed") == 2
+    assert stats.get_value("oceanside/upcoming_calendar_months_failed") == 2
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert (
+        warnings.count(f"Calendar month {months[0]} could not be read after 3 retries")
+        == 2
+    )
     errors = [r.message for r in caplog.records if r.levelname == "ERROR"]
     assert errors == [
-        f"Calendar month {months[0]} could not be read after 3 retries",
-        f"Calendar month {months[1]} could not be read after 3 retries",
         "2 calendar month(s) could not be read; "
         f"meetings in them are missing from this run: {months[0]}, {months[1]}",
     ]
+
+
+def test_failed_past_calendar_month_is_a_warning(monkeypatch, caplog):
+    """Missing past meetings are kept from the previous feed by the diff
+    pipeline, so a run that only lost past months doesn't log an error"""
+    failed_spider = SandieOceansideSpider.from_crawler(get_crawler())
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    past_month = test_response.url.replace("-curm-10", "-curm-6")
+    failed_spider._calendar_urls = lambda: [past_month]
+    failed_spider._fetch_html = lambda url, referer: None
+
+    with freeze_time("2026-12-10"):
+        assert list(failed_spider.parse_calendar_pages(None)) == []
+    stats = failed_spider.crawler.stats
+    assert stats.get_value("oceanside/calendar_months_failed") == 1
+    assert stats.get_value("oceanside/upcoming_calendar_months_failed") == 0
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings[-1] == (
+        "1 calendar month(s) could not be read; meetings in them are missing "
+        f"from this run: {past_month} (past months only; their meetings are "
+        "kept from the previous feed)"
+    )
+
+
+def test_failed_calendar_month_recovers_on_second_pass(monkeypatch, caplog):
+    second_pass_spider = SandieOceansideSpider.from_crawler(get_crawler())
+    sleeps = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    second_pass_spider._calendar_urls = lambda: [test_response.url]
+    # Blocked for the first pass (4 attempts), then loads
+    calendar_pages = [None] * 4 + ["<html></html>"]
+    second_pass_spider._fetch_html = lambda url, referer: calendar_pages.pop(0)
+
+    with freeze_time("2026-10-22"):
+        assert list(second_pass_spider.parse_calendar_pages(None)) == []
+    assert calendar_pages == []
+    assert sleeps == [5, 15, 30, 60]
+    stats = second_pass_spider.crawler.stats
+    assert stats.get_value("oceanside/calendar_months_failed") == 0
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+def test_month_of(spider):
+    assert spider._month_of(test_response.url) == date(2026, 10, 1)
+    assert spider._month_of("https://example.com/no-month") == date.max
 
 
 def test_calendar_month_recovers_after_retry(monkeypatch, caplog):

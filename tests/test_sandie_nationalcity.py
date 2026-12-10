@@ -685,3 +685,69 @@ def test_akamai_get_retries_challenge_page(monkeypatch):
     spider = SandieBoardsCommissionsSpider()
     assert spider._akamai_get(spider.start_url) is None
     assert len(calls) == spider.akamai_retries
+
+
+def test_akamai_get_retries_403_with_capped_backoff(monkeypatch):
+    """403s are retried up to akamai_retries times, waiting 30s, then 60s
+    between attempts, and the page is returned once an attempt succeeds"""
+    from types import SimpleNamespace
+
+    from city_scrapers.mixins import sandie_nationalcity as mixin
+
+    statuses = [403] * 5 + [200]
+    sleeps = []
+
+    def fake_get(url, **kwargs):
+        return SimpleNamespace(status_code=statuses.pop(0), content=b"<table></table>")
+
+    monkeypatch.setattr(mixin.cffi_requests, "get", fake_get)
+    monkeypatch.setattr(mixin.time, "sleep", sleeps.append)
+    spider = SandieBoardsCommissionsSpider()
+    spider._wait_before_request = lambda: None
+    response = spider._akamai_get(spider.start_url)
+
+    assert response is not None
+    assert statuses == []
+    assert spider.akamai_retries == 6
+    assert sleeps == [30, 60, 60, 60, 60]
+
+
+def test_akamai_get_does_not_retry_other_statuses(monkeypatch):
+    """A non-403 error status is not an Akamai block, so it isn't retried"""
+    from types import SimpleNamespace
+
+    from city_scrapers.mixins import sandie_nationalcity as mixin
+
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        return SimpleNamespace(status_code=404, content=b"")
+
+    monkeypatch.setattr(mixin.cffi_requests, "get", fake_get)
+    monkeypatch.setattr(mixin.time, "sleep", lambda seconds: None)
+    spider = SandieBoardsCommissionsSpider()
+    assert spider._akamai_get(spider.start_url) is None
+    assert len(calls) == 1
+
+
+def test_akamai_get_retries_network_errors(monkeypatch):
+    """A request that times out is retried like a 403"""
+    from types import SimpleNamespace
+
+    from city_scrapers.mixins import sandie_nationalcity as mixin
+
+    results = [mixin.cffi_requests.exceptions.Timeout("curl: (28) timed out")]
+    results.append(SimpleNamespace(status_code=200, content=b"<table></table>"))
+
+    def fake_get(url, **kwargs):
+        result = results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(mixin.cffi_requests, "get", fake_get)
+    monkeypatch.setattr(mixin.time, "sleep", lambda seconds: None)
+    spider = SandieBoardsCommissionsSpider()
+    assert spider._akamai_get(spider.start_url) is not None
+    assert results == []
