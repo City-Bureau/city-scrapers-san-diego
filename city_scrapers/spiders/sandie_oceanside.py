@@ -452,9 +452,9 @@ class SandieOceansideSpider(LegistarSpider):
 
         Meetings in those months are missing from the output. The diff
         pipeline marks a missing upcoming meeting cancelled, so a failed
-        current or future month is an error. It keeps missing past meetings
-        as they were in the previous feed, so failed past months alone are
-        only a warning."""
+        current or future month is an error. Missing past meetings are left
+        out of this run's feed without being marked cancelled, so failed past
+        months alone are only a warning."""
         current_month = datetime.now(self.tz).date().replace(day=1)
         upcoming = [
             url for url in failed_months if self._month_of(url) >= current_month
@@ -476,10 +476,7 @@ class SandieOceansideSpider(LegistarSpider):
         if upcoming:
             self.logger.error(message)
         else:
-            self.logger.warning(
-                message + " (past months only; their meetings are kept from the "
-                "previous feed)"
-            )
+            self.logger.warning(message + " (past months only)")
 
     def _month_of(self, url):
         """First day of the calendar month a calendar URL is for."""

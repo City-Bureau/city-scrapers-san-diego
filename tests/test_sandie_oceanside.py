@@ -669,8 +669,8 @@ def test_every_calendar_month_failing_is_logged(monkeypatch, caplog):
 
 
 def test_failed_past_calendar_month_is_a_warning(monkeypatch, caplog):
-    """Missing past meetings are kept from the previous feed by the diff
-    pipeline, so a run that only lost past months doesn't log an error"""
+    """Missing past meetings aren't marked cancelled by the diff pipeline,
+    so a run that only lost past months logs a warning, not an error"""
     failed_spider = SandieOceansideSpider.from_crawler(get_crawler())
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
     past_month = test_response.url.replace("-curm-10", "-curm-6")
@@ -686,8 +686,7 @@ def test_failed_past_calendar_month_is_a_warning(monkeypatch, caplog):
     warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
     assert warnings[-1] == (
         "1 calendar month(s) could not be read; meetings in them are missing "
-        f"from this run: {past_month} (past months only; their meetings are "
-        "kept from the previous feed)"
+        f"from this run: {past_month} (past months only)"
     )
 
 
