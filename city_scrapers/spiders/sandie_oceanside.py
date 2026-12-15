@@ -92,6 +92,11 @@ class SandieOceansideSpider(LegistarSpider):
     # Seconds to wait before each retry of a calendar month or detail page
     # that failed to load
     retry_delays = [5, 15, 30]
+    # Seconds to wait before a second pass over the calendar months that
+    # failed every retry. Akamai blocks come in bursts of a few minutes that
+    # outlast the retries above, so a month that failed early usually loads
+    # once the other months have been fetched.
+    second_pass_delay = 60
 
     custom_settings = {
         "DOWNLOAD_DELAY": 1,
@@ -390,6 +395,20 @@ class SandieOceansideSpider(LegistarSpider):
                 details.extend(self._parse_calendar(Selector(text=html)))
             else:
                 failed_months.append(url)
+        if failed_months:
+            self.logger.info(
+                f"Retrying {len(failed_months)} failed calendar month(s) in "
+                f"{self.second_pass_delay}s"
+            )
+            time.sleep(self.second_pass_delay)
+            still_failed = []
+            for url in failed_months:
+                html = self._fetch_calendar_month(url)
+                if html:
+                    details.extend(self._parse_calendar(Selector(text=html)))
+                else:
+                    still_failed.append(url)
+            failed_months = still_failed
         self._record_failed_months(failed_months)
         failed_meetings = []
         for candidates in self._dedupe_details(details):
@@ -415,7 +434,7 @@ class SandieOceansideSpider(LegistarSpider):
             self._wait_to_retry(url, attempt, delay)
             html = self._fetch_html(url, referer=self.base_url + "/")
         if not html:
-            self.logger.error(
+            self.logger.warning(
                 f"Calendar month {url} could not be read after "
                 f"{len(self.retry_delays)} retries"
             )
@@ -429,20 +448,43 @@ class SandieOceansideSpider(LegistarSpider):
 
     def _record_failed_months(self, failed_months):
         """Record how many calendar months couldn't be read, so a partial
-        scrape shows up in the run stats. Meetings in those months are
-        missing from the output and may be marked cancelled by the diff
-        pipeline."""
+        scrape shows up in the run stats, and log them.
+
+        Meetings in those months are missing from the output. The diff
+        pipeline marks a missing upcoming meeting cancelled, so a failed
+        current or future month is an error. Missing past meetings are left
+        out of this run's feed without being marked cancelled, so failed past
+        months alone are only a warning."""
+        current_month = datetime.now(self.tz).date().replace(day=1)
+        upcoming = [
+            url for url in failed_months if self._month_of(url) >= current_month
+        ]
         crawler = getattr(self, "crawler", None)
         if crawler is not None:
             crawler.stats.set_value(
                 "oceanside/calendar_months_failed", len(failed_months)
             )
-        if failed_months:
-            self.logger.error(
-                f"{len(failed_months)} calendar month(s) could not be read; "
-                "meetings in them are missing from this run: "
-                + ", ".join(failed_months)
+            crawler.stats.set_value(
+                "oceanside/upcoming_calendar_months_failed", len(upcoming)
             )
+        if not failed_months:
+            return
+        message = (
+            f"{len(failed_months)} calendar month(s) could not be read; "
+            "meetings in them are missing from this run: " + ", ".join(failed_months)
+        )
+        if upcoming:
+            self.logger.error(message)
+        else:
+            self.logger.warning(message + " (past months only)")
+
+    def _month_of(self, url):
+        """First day of the calendar month a calendar URL is for."""
+        match = re.search(r"-curm-(\d+)/-cury-(\d+)", url)
+        if not match:
+            # Unknown month: treat it as upcoming, so the failure is an error
+            return datetime.max.date()
+        return datetime(int(match.group(2)), int(match.group(1)), 1).date()
 
     def _record_failed_meetings(self, failed_meetings):
         """Record how many meetings had no detail page that could be read
