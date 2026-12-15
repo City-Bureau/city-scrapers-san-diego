@@ -456,7 +456,6 @@ class SandieNationalCityMixin(
                 if not self._matches_event_type(row_text):
                     continue
 
-                links = self._parse_links(row)
                 start_date = self._parse_start(row)
 
                 if not start_date:
@@ -470,6 +469,8 @@ class SandieNationalCityMixin(
                 # Skip meetings before the start cutoff (today - lookback_years)
                 if start_date < self._start_cutoff():
                     continue
+
+                links = self._filter_links_by_date(self._parse_links(row), start_date)
 
                 title = self._parse_title(row)
 
@@ -781,6 +782,82 @@ class SandieNationalCityMixin(
                 "Failed to parse datetime %r %r: %s", date_str, time_str, e
             )
             return None
+
+    _MONTHS = {
+        name: number
+        for number, names in enumerate(
+            [
+                ("jan", "enero"),
+                ("feb", "febrero"),
+                ("mar", "marzo"),
+                ("apr", "abril"),
+                ("may", "mayo"),
+                ("jun", "junio"),
+                ("jul", "julio"),
+                ("aug", "agosto"),
+                ("sep", "septiembre", "setiembre"),
+                ("oct", "octubre"),
+                ("nov", "noviembre"),
+                ("dec", "diciembre"),
+            ],
+            start=1,
+        )
+        for name in names
+    }
+    # (pattern, order of its year/month/day groups)
+    _LINK_DATE_PATTERNS = [
+        # 9.17.2026, 9/17/2026, 9-17-2026
+        (re.compile(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b"), "mdy"),
+        # 2026-09-14, 2026 09-14
+        (re.compile(r"\b(\d{4})[-\s](\d{1,2})-(\d{1,2})\b"), "ymd"),
+        # September 21, 2026 / Sept. 21 2026
+        (
+            re.compile(
+                r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+"
+                r"(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b",
+                re.I,
+            ),
+            "mdy",
+        ),
+        # 29 de septiembre de 2026
+        (
+            re.compile(
+                r"\b(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|"
+                r"agosto|septiembre|setiembre|octubre|noviembre|diciembre)"
+                r"\s+(?:de|del)\s+(\d{4})\b",
+                re.I,
+            ),
+            "dmy",
+        ),
+    ]
+
+    def _link_dates(self, title):
+        """Dates found in a link title, e.g. 2026-05-21 for "... 5.21.2026"."""
+        dates = set()
+        for pattern, order in self._LINK_DATE_PATTERNS:
+            for match in pattern.finditer(title):
+                parts = dict(zip(order, match.groups()))
+                month = parts["m"].lower()
+                month = int(month) if month.isdigit() else self._MONTHS[month]
+                try:
+                    dates.add(datetime(int(parts["y"]), month, int(parts["d"])).date())
+                except ValueError:
+                    continue
+        return dates
+
+    def _filter_links_by_date(self, links, start):
+        """Links whose title has no date or the meeting's date; rows can list
+        documents of other meetings, e.g. a previous meeting's minutes."""
+        kept = []
+        for link in links:
+            dates = self._link_dates(link["original_title"])
+            if dates and start.date() not in dates:
+                self.logger.info(
+                    "Dropping link %r: not dated %s", link["title"], start.date()
+                )
+                continue
+            kept.append(link)
+        return kept
 
     def _parse_links(self, row):
         """Parse or generate links."""

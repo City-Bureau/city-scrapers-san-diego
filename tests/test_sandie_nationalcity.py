@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from os.path import dirname, join
 
 import pytest
@@ -518,6 +518,45 @@ def test_live_markup_with_time_range():
     items = list(SandieBoardsCommissionsSpider().parse(response))
     assert items[0]["start"] == datetime(2026, 2, 19, 18, 0)
     assert items[0]["end"] == datetime(2026, 2, 19, 20, 0)
+
+
+@freeze_time("2026-09-25")
+def test_links_dated_for_another_meeting_are_dropped():
+    """A row can list another meeting's documents, e.g. the 8/20 row with the
+    5/21 minutes; links without a date are kept"""
+    body = b"""<table><tbody><tr>
+        <td>Parks, Recreation and Senior Citizen's Advisory Committee -
+            Meeting Cancelled</td>
+        <td class="event_datetime">08/20/2026 4:00 PM - 5:00 PM</td>
+        <td><a href="/doc/1">PRSCAC AGENDA FOR REGUALR MEETING 8.20.2026</a>
+            <a href="/doc/2">Cancellation Notice - Lack of Quorum 8.20.2026</a></td>
+        <td><a href="/doc/3">MEETING MINUTES FOR REGUALR MEETING 5.21.2026</a></td>
+        <td><a href="/doc/4">Written Public Comment</a></td>
+    </tr></tbody></table>"""
+    response = HtmlResponse(url=test_response.url, body=body, encoding="utf-8")
+    (item,) = list(SandieBoardsCommissionsSpider().parse(response))
+    assert [link["title"] for link in item["links"]] == [
+        "PRSCAC AGENDA FOR REGUALR MEETING 8.20.2026",
+        "Cancellation Notice - Lack of Quorum 8.20.2026",
+        "Written Public Comment",
+    ]
+
+
+@pytest.mark.parametrize(
+    "title,expected",
+    [
+        ("Cancellation Notice - Lack of Quorum 9.17.2026", {date(2026, 9, 17)}),
+        ("AGENDA - September 9, 2026", {date(2026, 9, 9)}),
+        ("September 21 2026 Planning Commission Meeting", {date(2026, 9, 21)}),
+        ("Agenda - Reunión del 15 de septiembre de 2026", {date(2026, 9, 15)}),
+        ("2026 09-14 CC SP MIN", {date(2026, 9, 14)}),
+        ("PowerPoint Presentation - Item 10.1 Ordinance", set()),
+        ("Public Hearing Notice Amending Chapter 14.06", set()),
+        ("Agenda 13.45.2026", set()),
+    ],
+)
+def test_link_dates(boards_spider, title, expected):
+    assert boards_spider._link_dates(title) == expected
 
 
 def _listing_page(url, date, title="Planning Commission Meeting"):
