@@ -184,9 +184,9 @@ def test_calendar_requested_by_last_source_callback():
             calendar_seen.append(any(_is_calendar_request(o) for o in output))
             queue.extend(o for o in output if not _is_calendar_request(o))
 
-    # 1 Legistar page + 3 Legistar years (2024-2026) + 4 records searches
-    assert len(calendar_seen) == 8
-    assert calendar_seen == [False] * 7 + [True]
+    # 1 Legistar page + 4 Legistar years (2024-2026, Next Year) + 4 records searches
+    assert len(calendar_seen) == 9
+    assert calendar_seen == [False] * 8 + [True]
 
 
 def test_since_year():
