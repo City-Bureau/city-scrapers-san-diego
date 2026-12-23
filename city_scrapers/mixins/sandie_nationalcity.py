@@ -92,9 +92,15 @@ class SandieNationalCityMixin(
     # Seconds to wait between curl-cffi requests (plus up to 1s of jitter).
     # Bursts of requests get the IP blocked by Akamai.
     request_delay = 8
-    # Akamai intermittently 403s individual requests; retry these with backoff
-    akamai_retries = 3
+    # Akamai intermittently 403s individual requests; retry these with backoff.
+    # In Nov-Dec 2026 cron runs about 40% of attempts got a 403, independently
+    # of the previous attempt, so 3 attempts lost a listing page in 12 of 20
+    # runs. 6 attempts bring that to about 0.4% of pages.
+    akamai_retries = 6
     akamai_retry_backoff = 30
+    # Longest wait between attempts. A page then costs at most 4.5 minutes of
+    # waiting, plus up to 30s per attempt that times out.
+    akamai_max_backoff = 60
 
     # eSCRIBE portal used as the only source when set (City Council only)
     escribe_url = None
@@ -388,10 +394,11 @@ class SandieNationalCityMixin(
     def _akamai_get(self, url):
         """GET an Akamai-protected URL with curl-cffi Chrome impersonation.
 
-        Akamai intermittently rejects individual requests with 403, so these are
-        retried with an increasing backoff. Returns a Scrapy HtmlResponse so
-        existing .css()/.xpath() parsing can stay the same, or None if every
-        attempt failed. Blocks the Twisted reactor; callers run sequentially.
+        Akamai intermittently rejects individual requests with 403 or leaves
+        them to time out, so these are retried with an increasing backoff.
+        Returns a Scrapy HtmlResponse so existing .css()/.xpath() parsing can
+        stay the same, or None if every attempt failed. Blocks the Twisted
+        reactor; callers run sequentially.
         """
         for attempt in range(1, self.akamai_retries + 1):
             self._wait_before_request()
@@ -403,8 +410,18 @@ class SandieNationalCityMixin(
                     headers={"User-Agent": REAL_UA},
                 )
             except Exception as e:
-                self.logger.warning("Akamai fetch error for %s: %s", url, e)
-                return None
+                # Blocked requests sometimes hang until the timeout instead of
+                # getting a 403, so these are retried too
+                self.logger.warning(
+                    "Akamai fetch error for %s (attempt %s/%s): %s",
+                    url,
+                    attempt,
+                    self.akamai_retries,
+                    e,
+                )
+                if attempt < self.akamai_retries:
+                    time.sleep(self._akamai_backoff(attempt))
+                continue
 
             # Akamai sometimes answers 200 with its JavaScript challenge page
             # (bm-verify) instead of the real page; curl-cffi can't run it
@@ -425,9 +442,13 @@ class SandieNationalCityMixin(
             if response.status_code != 403 and not challenge:
                 return None
             if attempt < self.akamai_retries:
-                time.sleep(self.akamai_retry_backoff * attempt)
+                time.sleep(self._akamai_backoff(attempt))
 
         return None
+
+    def _akamai_backoff(self, attempt):
+        """Seconds to wait after a failed attempt: 30, 60, 60, ..."""
+        return min(self.akamai_retry_backoff * attempt, self.akamai_max_backoff)
 
     def _is_akamai_challenge(self, body):
         """True if the body is Akamai's JavaScript challenge page."""
